@@ -1,0 +1,83 @@
+"""Command line entry point.
+
+    python -m mis_reports all --demo            # synthetic data, no network
+    python -m mis_reports knitting-balance      # live MIS (needs .env)
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+from datetime import date
+from pathlib import Path
+
+from . import transforms as t
+from .excel_export import write_report
+
+
+def load_live(start: date, end: date) -> dict:
+    from .client import MisClient, date_windows, mis_date
+    from .config import Settings
+
+    settings = Settings.from_env()
+    client = MisClient(settings)
+    client.login()
+    ep = settings.endpoints
+    orders = client.post_json(ep["order_list"], {"DateF": mis_date(start), "DateT": mis_date(end)})
+
+    balance, planning = [], []
+    for buyer in sorted({o["Buyer"] for o in orders}):
+        for w_start, w_end in date_windows(start, end):
+            rows = client.post_json(ep["order_balance"], {"DateF": mis_date(w_start), "DateT": mis_date(w_end), "BuyerName": buyer})
+            balance.extend(rows)
+            # in the MIS, 'DelvQty' on this report is the open yarn quantity
+            planning.extend({"OrderNo": r["OrderNo"], "BookQty": r["BookQty"], "DlvQty": r["DlvQty"], "YarnQty": r.get("DelvQty")} for r in rows)
+    return {
+        "orders": orders,
+        "order_balance": balance,
+        "planning": planning,
+        "monthly_report": client.post_json(ep["monthly_report"], {"Fromdate": mis_date(start), "ToDate": mis_date(end), "RptType": "Order Info"}),
+        "transfers": client.post_json(ep["transfer_report"], {"DateF": mis_date(start), "DateT": mis_date(end)}),
+        "process_loss": client.post_json(ep["process_loss"], {"DateF": mis_date(start), "DateT": mis_date(end)}),
+        "merchandisers": settings.merchandiser_map(),
+    }
+
+
+def build_reports(data: dict, which: str) -> dict:
+    sheets = {}
+    if which in ("knitting-balance", "all"):
+        sheets["Knitting Balance"] = t.knitting_balance(
+            data["orders"], data["planning"], t.finish_adjustments(data["monthly_report"]),
+            data["transfers"], data["merchandisers"],
+        )
+    if which in ("order-fabric", "all"):
+        sheets["Order Fabric Balance"] = t.order_fabric_balance(data["order_balance"])
+    if which in ("process-loss", "all"):
+        sheets["Process Loss"] = t.process_loss(data["process_loss"])
+    return sheets
+
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(prog="mis_reports", description="Knitting MIS -> Excel reports")
+    parser.add_argument("report", choices=["knitting-balance", "order-fabric", "process-loss", "all"])
+    parser.add_argument("--demo", action="store_true", help="use synthetic data (no network)")
+    parser.add_argument("--from", dest="start", type=date.fromisoformat, default=date(2024, 1, 1))
+    parser.add_argument("--to", dest="end", type=date.fromisoformat, default=date.today())
+    parser.add_argument("--out", type=Path, default=Path("output/reports.xlsx"))
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+
+    if args.demo:
+        from .demo_data import build
+        data = build()
+    else:
+        data = load_live(args.start, args.end)
+
+    sheets = build_reports(data, args.report)
+    path = write_report(sheets, args.out)
+    for name, df in sheets.items():
+        logging.info("%-22s %5d rows", name, len(df))
+    logging.info("Saved %s", path)
+
+
+if __name__ == "__main__":
+    main()
