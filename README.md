@@ -1,5 +1,7 @@
 # Knitting MIS → Excel Reporting Automation
 
+[![tests](https://github.com/kamrul12063/mis-reporting-automation/actions/workflows/tests.yml/badge.svg)](https://github.com/kamrul12063/mis-reporting-automation/actions/workflows/tests.yml) ![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12-3776AB?logo=python&logoColor=white) ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
+
 Python tool that replaced manual copy-paste reporting in a circular-knitting
 factory (2021–present). It pulls order, planning, production and transfer data
 from the factory's web-based MIS and produces the daily planning workbooks
@@ -8,6 +10,8 @@ used by management and merchandising teams.
 > **Data notice:** this public version contains **no company data**. Buyer
 > names, order numbers, URLs and credentials were removed. `--demo` runs the
 > full pipeline on synthetic data with the same structure as the real system.
+
+![Generated Knitting Balance sheet](docs/demo.png)
 
 ## Business problem
 
