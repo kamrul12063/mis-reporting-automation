@@ -2,7 +2,7 @@
 
     python -m mis_reports all --demo            # synthetic data, no network
     python -m mis_reports knitting-balance      # live MIS (needs .env)
-    python -m mis_reports delivery-slots --balance-csv examples/knitting_balance_2024_anonymised.csv
+    python -m mis_reports delivery-slots --balance-csv examples/knitting_balance_anonymised.csv
     python -m mis_reports secondary-need --fabric-csv examples/order_fabric_anonymised.csv
 """
 from __future__ import annotations
