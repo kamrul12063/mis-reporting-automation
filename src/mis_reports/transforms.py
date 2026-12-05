@@ -197,3 +197,74 @@ def slot_plan(balance: pd.DataFrame, today=None, min_kg: float = 1.0) -> pd.Data
     plan["Total orders"] = n.sum(axis=1).astype(int)
     order = ["Late"] + sorted(m for m in plan.index if m != "Late")
     return plan.reindex([m for m in order if m in plan.index]).reset_index()
+
+
+# ---------------------------------------------------------------------------
+# 6) Secondary fabric needed for dyeing batches
+# ---------------------------------------------------------------------------
+def secondary_fabric_need(fabric: pd.DataFrame, min_kg: float = 1.0) -> pd.DataFrame:
+    """Rib / collar fabric that is missing for the body fabric already delivered.
+
+    A dyeing batch needs the body fabric *and* its secondary fabrics in the
+    booked ratio. When knitting sends the body but not the rib, the dyeing
+    unit cannot start the batch and the body fabric sits in the store.
+
+    Input is the `order_fabric_balance` table, where `*DlvQty` is the
+    quantity that is still to be delivered (delivery balance). For every
+    secondary fabric:
+
+        ratio        = SecBookQty / BodyBookQty
+        body sent    = BodyBookQty - BodyDlvQty
+        sec needed   = body sent * ratio
+        sec sent     = SecBookQty - SecDlvQty
+        short        = sec needed - sec sent        (only rows >= min_kg)
+        body waiting = short / ratio                (body kg that cannot be batched)
+
+    Same rule as the planners' Excel check `=$H5*$J5>$N5`.
+    """
+    rows = []
+    for r in fabric.itertuples(index=False):
+        body_book = float(r.BodyBookQty)
+        body_sent = max(body_book - float(r.BodyDlvQty), 0.0)
+        if body_book <= 0 or body_sent <= 0:
+            continue
+        for slot in ("Sec1", "Sec2"):
+            sec_book = float(getattr(r, f"{slot}BookQty"))
+            if sec_book <= 0:
+                continue
+            ratio = sec_book / body_book
+            sec_sent = max(sec_book - float(getattr(r, f"{slot}DlvQty")), 0.0)
+            needed = body_sent * ratio
+            short = needed - sec_sent
+            if short < min_kg:
+                continue
+            rows.append({
+                "Buyer": r.Buyer, "OrderNo": r.OrderNo, "Color": r.Color,
+                "BodyFabType": r.BodyFabType, "BodyBookQty": round(body_book, 1),
+                "BodySentKg": round(body_sent, 1),
+                "SecFabType": getattr(r, f"{slot}FabType"), "SecRatioPct": round(ratio * 100, 1),
+                "SecNeededKg": round(needed, 1), "SecSentKg": round(sec_sent, 1),
+                "SecShortKg": round(short, 1), "BodyWaitingKg": round(short / ratio, 1),
+            })
+    cols = ["Buyer", "OrderNo", "Color", "BodyFabType", "BodyBookQty", "BodySentKg", "SecFabType",
+            "SecRatioPct", "SecNeededKg", "SecSentKg", "SecShortKg", "BodyWaitingKg"]
+    return pd.DataFrame(rows, columns=cols).sort_values("SecShortKg", ascending=False, ignore_index=True)
+
+
+def secondary_need_by_buyer(need: pd.DataFrame) -> pd.DataFrame:
+    """Totals per buyer: how much rib is missing and how much body is blocked.
+
+    When both secondary fabrics of one order colour are short, the body that
+    waits is the larger of the two, not the sum.
+    """
+    cols = ["Buyer", "Order colours", "SecShortKg", "BodyWaitingKg"]
+    if need.empty:
+        return pd.DataFrame(columns=cols)
+    per_colour = need.groupby(["Buyer", "OrderNo", "Color"]).agg(
+        SecShortKg=("SecShortKg", "sum"), BodyWaitingKg=("BodyWaitingKg", "max"))
+    out = per_colour.groupby("Buyer").agg(**{
+        "Order colours": ("SecShortKg", "size"),
+        "SecShortKg": ("SecShortKg", "sum"),
+        "BodyWaitingKg": ("BodyWaitingKg", "sum"),
+    })
+    return out.round(0).sort_values("SecShortKg", ascending=False).reset_index()[cols]

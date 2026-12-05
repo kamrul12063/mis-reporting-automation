@@ -57,7 +57,8 @@ def test_date_windows_cover_period_without_gaps():
 
 def test_demo_pipeline_builds_all_sheets():
     sheets = build_reports(build(), "all")
-    assert set(sheets) == {"Knitting Balance", "Delivery Slots", "Order Fabric Balance", "Process Loss"}
+    assert set(sheets) == {"Knitting Balance", "Delivery Slots", "Order Fabric Balance",
+                           "Secondary Need", "Secondary by Buyer", "Process Loss"}
     assert all(len(df) > 0 for df in sheets.values())
 
 
@@ -86,3 +87,49 @@ def test_slot_plan_sums_open_balance_and_keeps_late_orders_apart():
     assert apr["11-20 kg"] == 0 and apr["21-end kg"] == 200
     assert apr["Total kg"] == 1700 and apr["Total orders"] == 3
     assert plan.loc["Late", "Total kg"] == 300
+
+
+def _fabric(body_book, body_bal, sec_book, sec_bal, order="1"):
+    return {"Buyer": "B", "OrderNo": order, "Color": "Navy", "BodyFabType": "Fleece",
+            "BodyBookQty": body_book, "BodyDlvQty": body_bal,
+            "Sec1FabType": "2x2 Rib", "Sec1BookQty": sec_book, "Sec1DlvQty": sec_bal,
+            "Sec2FabType": "", "Sec2BookQty": 0, "Sec2DlvQty": 0}
+
+
+def test_secondary_need_flags_body_sent_without_rib():
+    # 10 t order with 5 % rib: 8 t body sent but only 100 kg rib sent
+    fabric = pd.DataFrame([_fabric(10000, 2000, 500, 400)])
+    need = t.secondary_fabric_need(fabric)
+    assert len(need) == 1
+    row = need.iloc[0]
+    assert row["SecRatioPct"] == 5.0
+    assert row["SecNeededKg"] == 400          # 8000 kg body x 5 %
+    assert row["SecShortKg"] == 300           # 400 needed - 100 sent
+    assert row["BodyWaitingKg"] == 6000       # body that cannot go into a batch
+
+
+def test_secondary_need_ignores_balanced_and_rib_ahead_orders():
+    fabric = pd.DataFrame([
+        _fabric(10000, 2000, 500, 100, order="balanced"),   # 400 needed, 400 sent
+        _fabric(10000, 10000, 500, 0, order="rib-first"),   # no body sent yet
+        _fabric(10000, 2000, 500, 100.5, order="tiny"),     # 0.5 kg short < min_kg
+    ])
+    assert t.secondary_fabric_need(fabric).empty
+    assert t.secondary_need_by_buyer(t.secondary_fabric_need(fabric)).empty
+
+
+def test_secondary_need_by_buyer_totals():
+    fabric = pd.DataFrame([_fabric(10000, 2000, 500, 400, order="1"), _fabric(2000, 0, 200, 200, order="2")])
+    summary = t.secondary_need_by_buyer(t.secondary_fabric_need(fabric))
+    assert summary.to_dict("records") == [
+        {"Buyer": "B", "Order colours": 2, "SecShortKg": 500.0, "BodyWaitingKg": 8000.0}]
+
+
+def test_body_waiting_is_not_counted_twice_when_both_ribs_are_short():
+    row = _fabric(10000, 0, 500, 500)
+    row.update(Sec2FabType="Collar", Sec2BookQty=100, Sec2DlvQty=100)
+    need = t.secondary_fabric_need(pd.DataFrame([row]))
+    assert len(need) == 2
+    summary = t.secondary_need_by_buyer(need).iloc[0]
+    assert summary["Order colours"] == 1
+    assert summary["SecShortKg"] == 600 and summary["BodyWaitingKg"] == 10000

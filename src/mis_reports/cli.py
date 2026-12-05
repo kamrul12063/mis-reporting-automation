@@ -2,7 +2,8 @@
 
     python -m mis_reports all --demo            # synthetic data, no network
     python -m mis_reports knitting-balance      # live MIS (needs .env)
-    python -m mis_reports delivery-slots --balance-csv examples/knitting_balance_mar2024_anonymised.csv
+    python -m mis_reports delivery-slots --balance-csv examples/knitting_balance_2024_anonymised.csv
+    python -m mis_reports secondary-need --fabric-csv examples/order_fabric_anonymised.csv
 """
 from __future__ import annotations
 
@@ -45,6 +46,11 @@ def load_live(start: date, end: date) -> dict:
     }
 
 
+def secondary_sheets(fabric: pd.DataFrame) -> dict:
+    need = t.secondary_fabric_need(fabric)
+    return {"Secondary Need": need, "Secondary by Buyer": t.secondary_need_by_buyer(need)}
+
+
 def build_reports(data: dict, which: str) -> dict:
     sheets = {}
     if which in ("knitting-balance", "delivery-slots", "all"):
@@ -56,8 +62,12 @@ def build_reports(data: dict, which: str) -> dict:
             sheets["Knitting Balance"] = balance
         if which in ("delivery-slots", "all"):
             sheets["Delivery Slots"] = t.slot_plan(balance, today=data.get("today"))
-    if which in ("order-fabric", "all"):
-        sheets["Order Fabric Balance"] = t.order_fabric_balance(data["order_balance"])
+    if which in ("order-fabric", "secondary-need", "all"):
+        fabric = t.order_fabric_balance(data["order_balance"])
+        if which != "secondary-need":
+            sheets["Order Fabric Balance"] = fabric
+        if which in ("secondary-need", "all"):
+            sheets.update(secondary_sheets(fabric))
     if which in ("process-loss", "all"):
         sheets["Process Loss"] = t.process_loss(data["process_loss"])
     return sheets
@@ -65,8 +75,9 @@ def build_reports(data: dict, which: str) -> dict:
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(prog="mis_reports", description="Knitting MIS -> Excel reports")
-    parser.add_argument("report", choices=["knitting-balance", "delivery-slots", "order-fabric", "process-loss", "all"])
+    parser.add_argument("report", choices=["knitting-balance", "delivery-slots", "order-fabric", "secondary-need", "process-loss", "all"])
     parser.add_argument("--balance-csv", type=Path, help="delivery-slots from a saved knitting-balance CSV (no network)")
+    parser.add_argument("--fabric-csv", type=Path, help="secondary-need from a saved order-fabric CSV (no network)")
     parser.add_argument("--today", type=date.fromisoformat, help="date that counts as today for late orders")
     parser.add_argument("--demo", action="store_true", help="use synthetic data (no network)")
     parser.add_argument("--from", dest="start", type=date.fromisoformat, default=date(2024, 1, 1))
@@ -80,6 +91,11 @@ def main(argv=None) -> None:
             parser.error("--balance-csv only works with the delivery-slots report")
         balance = t.add_slots(pd.read_csv(args.balance_csv, parse_dates=["BudgetDate", "ShipEndDate"]))
         sheets = {"Knitting Balance": balance, "Delivery Slots": t.slot_plan(balance, today=args.today)}
+    elif args.fabric_csv:
+        if args.report != "secondary-need":
+            parser.error("--fabric-csv only works with the secondary-need report")
+        fabric = pd.read_csv(args.fabric_csv, keep_default_na=False)
+        sheets = {"Order Fabric Balance": fabric, **secondary_sheets(fabric)}
     else:
         if args.demo:
             from .demo_data import build

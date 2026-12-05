@@ -9,8 +9,9 @@ used by management and merchandising teams.
 
 > **Data notice:** no URLs, credentials, buyer names or real order numbers
 > are in this repository. `--demo` runs the full pipeline on synthetic data.
-> [`examples/`](examples) holds one real knitting-balance output from 2024 with
-> buyers, merchandisers and order numbers replaced (quantities and dates are real).
+> [`examples/`](examples) holds two real outputs from 2024 (knitting balance and
+> order fabric balance) with buyers, merchandisers, order numbers and colours
+> replaced. Quantities, fabric types and dates are real.
 
 ![Generated Knitting Balance sheet](docs/demo.png)
 
@@ -28,6 +29,7 @@ export 4 different reports for 30+ buyers and combine them in Excel by hand
 | **Knitting Balance** | `DeliveryBalance − (FinishAdjust + TransferBalance)`; finished orders (process loss < 3 %) are subtracted; yarn balance capped at knitting balance; merchandiser assigned per buyer |
 | **Order Fabric Balance** | Sums the same fabric across date windows, then puts *body* fabric (largest booking) and 2 secondary fabrics side by side per order & colour |
 | **Process Loss** | Flattens nested MIS JSON, computes `(Grey − Finish) / Grey` per order |
+| **Secondary Need** | Rib / collar fabric that is missing for the body fabric already sent to dyeing, and how much body fabric is blocked because of it. Per order colour and per buyer |
 | **Delivery Slots** | Open knitting balance per shipment month and slot: **1–10, 11–20, 21–end** of the month (kg and number of orders). Orders whose ship date has passed go on a separate *Late* row |
 
 ### Delivery slot plan
@@ -58,6 +60,45 @@ cd src
 python -m mis_reports delivery-slots --balance-csv ../examples/knitting_balance_2024_anonymised.csv --today 2024-03-01
 ```
 
+### Secondary fabric needed for dyeing batches
+
+A dyeing batch needs the body fabric **and** its rib or collar in the booked
+ratio. Take a 10 t order with 5 % rib: if knitting sends 8 t of body but only
+100 kg of rib, dyeing needs 400 kg of rib and cannot start the batch. The body
+fabric waits in the dyeing store, takes space that other orders need, and when
+the ship date gets close the garments sometimes have to go **by air**.
+
+For every secondary fabric of an order colour:
+
+```
+ratio          = secondary booked / body booked
+rib needed     = body delivered × ratio
+rib short      = rib needed − rib delivered        (shown when ≥ 1 kg)
+body waiting   = rib short / ratio                 (body kg that cannot be batched)
+```
+
+It is the same check planners did in Excel with conditional formatting
+(`=$H5*$J5>$N5`), but now for every order and buyer at once, with the
+missing kg and the blocked body kg worked out.
+
+On the anonymised snapshot from 6 September 2024 (618 order colours,
+351 orders, 15 buyers, 413 t of body fabric delivered):
+
+| | |
+|---|---:|
+| Order colours with rib / collar short | **157** (in 116 orders) |
+| Rib / collar missing | **18.3 t** |
+| Body fabric that cannot be batched because of it | **135 t** (33 % of the body delivered) |
+| Two biggest buyers | 11 t of the missing rib and 80 t of the blocked body |
+
+18 t of rib is holding back 135 t of body fabric. Knitting the missing rib
+first frees about seven times its own weight in dyeing-store space.
+
+```bash
+cd src
+python -m mis_reports secondary-need --fabric-csv ../examples/order_fabric_anonymised.csv
+```
+
 Technical points:
 
 - Session-based login to the MIS; JSON endpoints called directly (`requests`)
@@ -84,16 +125,17 @@ the values and run `python -m mis_reports knitting-balance --from 2024-01-01`.
 ```
 src/mis_reports/
   client.py        HTTP session, login, retries, date windows
-  transforms.py    business rules incl. delivery slots (pure functions, tested)
+  transforms.py    business rules: balances, delivery slots, secondary need (pure functions, tested)
   excel_export.py  formatted Excel output
   demo_data.py     synthetic data generator
   cli.py           command line
 tests/             pytest unit tests
-examples/          one real knitting-balance output, anonymised
+examples/          real knitting-balance and order-fabric outputs, anonymised
 ```
 
 ## Impact
 
 - Daily planning report: **3+ hours of manual work per day → a few minutes per run**
+- Missing rib / collar found per order before the body fabric piles up in the dyeing store
 - One consistent definition of "knitting balance" used by planning, merchandising and management
 - Output fed the Power BI dashboards in [manufacturing-kpi-analytics](https://github.com/kamrul12063/manufacturing-kpi-analytics)
