@@ -1,6 +1,6 @@
 """Synthetic MIS responses with the same shape as the real ones.
 
-No real buyers, orders or quantities are used anywhere in this repository.
+No real buyers, orders or quantities are used here.
 """
 from __future__ import annotations
 
@@ -62,4 +62,5 @@ def build(seed: int = 7, n_orders: int = 40) -> dict:
         "transfers": transfers,
         "process_loss": process_loss,
         "merchandisers": MERCHANDISERS,
+        "today": today,
     }

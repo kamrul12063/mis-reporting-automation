@@ -2,6 +2,7 @@
 
     python -m mis_reports all --demo            # synthetic data, no network
     python -m mis_reports knitting-balance      # live MIS (needs .env)
+    python -m mis_reports delivery-slots --balance-csv examples/knitting_balance_mar2024_anonymised.csv
 """
 from __future__ import annotations
 
@@ -9,6 +10,8 @@ import argparse
 import logging
 from datetime import date
 from pathlib import Path
+
+import pandas as pd
 
 from . import transforms as t
 from .excel_export import write_report
@@ -44,11 +47,15 @@ def load_live(start: date, end: date) -> dict:
 
 def build_reports(data: dict, which: str) -> dict:
     sheets = {}
-    if which in ("knitting-balance", "all"):
-        sheets["Knitting Balance"] = t.knitting_balance(
+    if which in ("knitting-balance", "delivery-slots", "all"):
+        balance = t.add_slots(t.knitting_balance(
             data["orders"], data["planning"], t.finish_adjustments(data["monthly_report"]),
             data["transfers"], data["merchandisers"],
-        )
+        ))
+        if which != "delivery-slots":
+            sheets["Knitting Balance"] = balance
+        if which in ("delivery-slots", "all"):
+            sheets["Delivery Slots"] = t.slot_plan(balance, today=data.get("today"))
     if which in ("order-fabric", "all"):
         sheets["Order Fabric Balance"] = t.order_fabric_balance(data["order_balance"])
     if which in ("process-loss", "all"):
@@ -58,7 +65,9 @@ def build_reports(data: dict, which: str) -> dict:
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(prog="mis_reports", description="Knitting MIS -> Excel reports")
-    parser.add_argument("report", choices=["knitting-balance", "order-fabric", "process-loss", "all"])
+    parser.add_argument("report", choices=["knitting-balance", "delivery-slots", "order-fabric", "process-loss", "all"])
+    parser.add_argument("--balance-csv", type=Path, help="delivery-slots from a saved knitting-balance CSV (no network)")
+    parser.add_argument("--today", type=date.fromisoformat, help="date that counts as today for late orders")
     parser.add_argument("--demo", action="store_true", help="use synthetic data (no network)")
     parser.add_argument("--from", dest="start", type=date.fromisoformat, default=date(2024, 1, 1))
     parser.add_argument("--to", dest="end", type=date.fromisoformat, default=date.today())
@@ -66,13 +75,20 @@ def main(argv=None) -> None:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
-    if args.demo:
-        from .demo_data import build
-        data = build()
+    if args.balance_csv:
+        if args.report != "delivery-slots":
+            parser.error("--balance-csv only works with the delivery-slots report")
+        balance = t.add_slots(pd.read_csv(args.balance_csv, parse_dates=["BudgetDate", "ShipEndDate"]))
+        sheets = {"Knitting Balance": balance, "Delivery Slots": t.slot_plan(balance, today=args.today)}
     else:
-        data = load_live(args.start, args.end)
-
-    sheets = build_reports(data, args.report)
+        if args.demo:
+            from .demo_data import build
+            data = build()
+        else:
+            data = load_live(args.start, args.end)
+        if args.today:
+            data["today"] = args.today
+        sheets = build_reports(data, args.report)
     path = write_report(sheets, args.out)
     for name, df in sheets.items():
         logging.info("%-22s %5d rows", name, len(df))

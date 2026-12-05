@@ -1,3 +1,4 @@
+import pandas as pd
 import pytest
 
 from mis_reports import transforms as t
@@ -56,5 +57,32 @@ def test_date_windows_cover_period_without_gaps():
 
 def test_demo_pipeline_builds_all_sheets():
     sheets = build_reports(build(), "all")
-    assert set(sheets) == {"Knitting Balance", "Order Fabric Balance", "Process Loss"}
+    assert set(sheets) == {"Knitting Balance", "Delivery Slots", "Order Fabric Balance", "Process Loss"}
     assert all(len(df) > 0 for df in sheets.values())
+
+
+def test_delivery_slot_matches_the_excel_rule():
+    assert t.delivery_slot(pd.Timestamp("2024-03-01")) == "1-10"
+    assert t.delivery_slot(pd.Timestamp("2024-03-10")) == "1-10"
+    assert t.delivery_slot(pd.Timestamp("2024-03-11")) == "11-20"
+    assert t.delivery_slot(pd.Timestamp("2024-03-20")) == "11-20"
+    assert t.delivery_slot(pd.Timestamp("2024-03-21")) == "21-end"
+    assert t.delivery_slot(pd.Timestamp("2024-03-31")) == "21-end"
+    assert t.delivery_slot(None) == ""
+
+
+def test_slot_plan_sums_open_balance_and_keeps_late_orders_apart():
+    balance = pd.DataFrame([
+        {"OrderNo": "A", "ShipEndDate": "05-Apr-2024", "KnittingBalance": 1000.0},
+        {"OrderNo": "B", "ShipEndDate": "08-Apr-2024", "KnittingBalance": 500.0},
+        {"OrderNo": "C", "ShipEndDate": "25-Apr-2024", "KnittingBalance": 200.0},
+        {"OrderNo": "D", "ShipEndDate": "15-May-2024", "KnittingBalance": 0.0},     # nothing left to knit
+        {"OrderNo": "E", "ShipEndDate": "20-Mar-2024", "KnittingBalance": 300.0},   # already late
+    ])
+    plan = t.slot_plan(balance, today="2024-04-01").set_index("ShipMonth")
+    assert list(plan.index) == ["Late", "2024-04"]
+    apr = plan.loc["2024-04"]
+    assert apr["1-10 kg"] == 1500 and apr["1-10 orders"] == 2
+    assert apr["11-20 kg"] == 0 and apr["21-end kg"] == 200
+    assert apr["Total kg"] == 1700 and apr["Total orders"] == 3
+    assert plan.loc["Late", "Total kg"] == 300

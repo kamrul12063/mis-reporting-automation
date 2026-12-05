@@ -143,3 +143,57 @@ def process_loss(records: Iterable) -> pd.DataFrame:
         df[col] = df[col].map(safe_float)
     df["LossPct"] = ((df["GreyQty"] - df["FinishQty"]) / df["GreyQty"].where(df["GreyQty"] > 0) * 100).round(2)
     return df
+
+
+# ---------------------------------------------------------------------------
+# 4) Delivery slots: when the open knitting balance has to ship
+# ---------------------------------------------------------------------------
+SLOTS = ("1-10", "11-20", "21-end")
+
+
+def delivery_slot(ship_date) -> str:
+    """Which third of the month the order ships in: 1-10, 11-20 or 21-end.
+
+    Same rule the planners used in Excel:
+    =IF(DAY(D2)<11,"1 TO 10",IF(DAY(D2)<21,"11 TO 20","21 TO 30"))
+    """
+    if ship_date is None or pd.isna(ship_date):
+        return ""
+    day = pd.Timestamp(ship_date).day
+    return SLOTS[0] if day <= 10 else SLOTS[1] if day <= 20 else SLOTS[2]
+
+
+def add_slots(balance: pd.DataFrame) -> pd.DataFrame:
+    """Add ShipMonth (YYYY-MM) and Slot columns to a knitting-balance table."""
+    out = balance.copy()
+    ship = pd.to_datetime(out["ShipEndDate"], dayfirst=True, errors="coerce")
+    out["ShipMonth"] = ship.dt.strftime("%Y-%m")
+    out["Slot"] = ship.map(delivery_slot)
+    return out
+
+
+def slot_plan(balance: pd.DataFrame, today=None, min_kg: float = 1.0) -> pd.DataFrame:
+    """Open knitting balance per ship month and slot (kg and number of orders).
+
+    Only orders that still have at least `min_kg` to knit are counted. Orders
+    whose ship date is already past are shown on a separate "Late" row, so
+    the planner sees them first instead of mixed into old months.
+    """
+    df = add_slots(balance)
+    df = df[(df["KnittingBalance"] >= min_kg) & (df["Slot"] != "")]
+    today = pd.Timestamp(today or pd.Timestamp.today()).normalize()
+    late = pd.to_datetime(df["ShipEndDate"], dayfirst=True) < today
+    df = df.assign(ShipMonth=df["ShipMonth"].where(~late, "Late"))
+
+    kg = df.pivot_table(index="ShipMonth", columns="Slot", values="KnittingBalance", aggfunc="sum", fill_value=0)
+    n = df.pivot_table(index="ShipMonth", columns="Slot", values="OrderNo", aggfunc="count", fill_value=0)
+    kg = kg.reindex(columns=list(SLOTS), fill_value=0)
+    n = n.reindex(columns=list(SLOTS), fill_value=0)
+    plan = pd.DataFrame(index=kg.index)
+    for slot in SLOTS:
+        plan[f"{slot} kg"] = kg[slot].round(0)
+        plan[f"{slot} orders"] = n[slot].astype(int)
+    plan["Total kg"] = kg.sum(axis=1).round(0)
+    plan["Total orders"] = n.sum(axis=1).astype(int)
+    order = ["Late"] + sorted(m for m in plan.index if m != "Late")
+    return plan.reindex([m for m in order if m in plan.index]).reset_index()
